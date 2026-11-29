@@ -116,13 +116,14 @@ fun PosterCard(item: Item, width: Dp = 120.dp, onOpen: ((Item) -> Unit)? = null,
         Box(Modifier.clickable(onClick = onClick)) {
             PlexImage(item.posterPath, 300, 450,
                 Modifier.width(width).height(width * 1.5f).clip(RoundedCornerShape(8.dp)))
-            item.progress?.let {
+            // The spot just played shows right away, before Plex's Continue Watching catches up.
+            val now by AppState.progressNow.collectAsState()
+            val shown = now[item.key]?.let { if (it < 0f) null else it } ?: (if (now.containsKey(item.key)) null else item.progress)
+            shown?.let {
                 ProgressLine(it, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(6.dp))
             }
-            item.imdbRating?.takeIf { !item.isEpisode }?.let { r ->   // not on single episodes
-                Text("IMDb %.1f".format(r), color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black,
-                    modifier = Modifier.align(Alignment.TopStart).padding(5.dp)
-                        .background(Color(0xFFF5C518), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+            if (!item.isEpisode) {   // not on single episodes
+                PosterRating(RatingSource.of(item), 10, Modifier.align(Alignment.TopStart).padding(5.dp))
             }
             if (item.showCheck) {
                 Icon(Icons.Filled.CheckCircle, null, tint = LocalAccent.current,

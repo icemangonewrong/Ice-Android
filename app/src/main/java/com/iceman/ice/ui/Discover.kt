@@ -164,7 +164,7 @@ fun SeerrCard(r: SeerrResult, width: Dp = 110.dp) {
                 if (r.poster != null) AsyncImage(model = r.poster, contentDescription = null, contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize())
             }
-            key(ver) { Imdb.rating(e?.imdb) }?.let { Box(Modifier.align(Alignment.TopStart).padding(5.dp)) { ImdbBadge(it, 10) } }
+            PosterRating(RatingSource(r.kind, r.id, e?.imdb, r.title), 10, Modifier.align(Alignment.TopStart).padding(5.dp))
             StatusDot(mark, Modifier.align(Alignment.TopEnd).padding(5.dp))
             if (showReq && r.mark == "lib") {
                 Button(onClick = { showReq = false; scope.launch { findInLibrary(r)?.let { playFromLibrary(it) } } },
@@ -495,10 +495,20 @@ fun CastCard(p: SeerrPerson, width: Dp = 104.dp, onClick: () -> Unit) {
 fun CastRow(people: List<SeerrPerson>, title: String = "Cast") {
     if (people.isEmpty()) return
     val nav = LocalNav.current
+    val ctx = LocalContext.current
+    val sr = seerr()
     Column(Modifier.padding(top = 16.dp)) {
         Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(16.dp, 10.dp)) {
-            items(people, key = { "${it.id}:${it.name}:${it.role}" }) { p -> CastCard(p) { nav.push(Page.Person(p.id, p.name)) } }
+            items(people, key = { "${it.id}:${it.name}:${it.role}" }) { p ->
+                Column {
+                    CastCard(p) { nav.push(Page.Person(p.id, p.name)) }
+                    // Their IMDb page (imdb.com links open the IMDb app when it's installed)
+                    Text("IMDb", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(top = 6.dp, start = 2.dp).background(ImdbYellow, RoundedCornerShape(3.dp))
+                            .clickable { openPersonImdb(ctx, sr, p.id, p.name) }.padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+            }
         }
     }
 }
@@ -558,7 +568,7 @@ fun TitleScreen(start: SeerrResult) {
             SeerrExtras.put(t.result, t.imdbId, t.cert)
             picked = t.seasons.filter { it.status !in LOCKED_ST }.map { it.number }.toSet()
             if (t.result.status == Seerr.AVAILABLE || t.result.status == Seerr.PARTIAL) libItem = findInLibrary(t.result)
-            scores = s.scores(start.kind, start.id)
+            try { RatingsStore.fetch(s, start.kind, start.id) } catch (_: Exception) {}
             recs = s.recommendations(start.kind, start.id)
         } catch (e: Exception) { error = "Couldn't load from Seerr: ${e.message}" }
     }
@@ -583,7 +593,32 @@ fun TitleScreen(start: SeerrResult) {
                 Spacer(Modifier.width(14.dp))
                 Column {
                     t?.tagline?.takeIf { it.isNotEmpty() }?.let { Text(it, color = LocalAccent.current, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 2) }
-                    Text(r.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    // Title with a small Request button beside it (it used to be a big one under the header)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(r.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false))
+                        if (t != null) {
+                            val st0 = r.status
+                            val canReq = if (r.kind == "movie") st0 != Seerr.AVAILABLE && st0 != Seerr.PENDING && st0 != Seerr.PROCESSING
+                                         else t.seasons.any { it.status !in LOCKED_ST }
+                            if (canReq && state != "done") {
+                                val off = state == "working" || (r.kind == "tv" && picked.isEmpty())
+                                Text(if (state == "working") "…" else "+ Request", fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                                    color = if (off) Muted else Color.Black, maxLines = 1,
+                                    modifier = Modifier.clip(RoundedCornerShape(50))
+                                        .background(if (off) Color.White.copy(alpha = 0.15f) else LocalAccent.current)
+                                        .clickable(enabled = !off) {
+                                            val s = sr ?: return@clickable
+                                            state = "working"; reqError = null
+                                            scope.launch {
+                                                try { s.request(r, if (r.kind == "tv") picked.sorted() else null); state = "done" }
+                                                catch (e: Exception) { state = ""; reqError = "Couldn't request: ${e.message}" }
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp))
+                            }
+                        }
+                    }
                     val bits = mutableListOf(r.year)
                     if (t != null) {
                         if (r.kind == "movie") t.runtime?.let { m -> bits += if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m" }
@@ -593,9 +628,7 @@ fun TitleScreen(start: SeerrResult) {
                     Text(bits.filter { it.isNotEmpty() }.joinToString(" · "), color = Muted, fontSize = 13.sp)
                     Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         t?.cert?.takeIf { it.isNotEmpty() }?.let { OutlineBadge(it) }
-                        (key(ver) { Imdb.rating(t?.imdbId) } ?: scores.first)?.let { ImdbBadge(it) }
-                        scores.second?.let { Text("RT $it%", fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp)) }
+                        RatingRow(RatingSource(r.kind, r.id, t?.imdbId, r.title), 11)
                     }
                 }
             }
@@ -621,17 +654,7 @@ fun TitleScreen(start: SeerrResult) {
                             state == "done" -> Text("✓  Requested", color = LocalAccent.current, fontWeight = FontWeight.SemiBold)
                             r.kind == "movie" && (st == Seerr.PENDING || st == Seerr.PROCESSING) ->
                                 Text("Requested", color = ReqAmber, fontWeight = FontWeight.SemiBold)
-                            canRequest -> Button(onClick = {
-                                val s = sr ?: return@Button
-                                state = "working"; reqError = null
-                                scope.launch {
-                                    try { s.request(r, if (r.kind == "tv") picked.sorted() else null); state = "done" }
-                                    catch (e: Exception) { state = ""; reqError = "Couldn't request: ${e.message}" }
-                                }
-                            }, enabled = state != "working" && (r.kind == "movie" || picked.isNotEmpty()),
-                                colors = ButtonDefaults.buttonColors(containerColor = LocalAccent.current, contentColor = Color.Black)) {
-                                Icon(Icons.Filled.Add, null); Text(if (state == "working") "Requesting…" else "Request", fontWeight = FontWeight.Bold)
-                            }
+                            canRequest -> if (state == "working") Text("Requesting…", color = Muted, fontSize = 13.sp)
                             r.kind == "tv" -> Text("Every season is in your library or requested.", color = Muted, fontSize = 13.sp)
                         }
                         t.trailer?.let { url ->

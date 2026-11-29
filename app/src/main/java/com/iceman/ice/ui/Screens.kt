@@ -452,6 +452,18 @@ fun SettingsScreen() {
                 label = { Text("$m min") })
         }
 
+        SettingsHeader("Ratings", "Which scores title pages show (tap one to open that site), and which one goes on " +
+            "posters. Rotten Tomatoes and TMDB come from Seerr.")
+        val shownR by AppState.ratingsShown.collectAsState()
+        val posterR by AppState.posterRating.collectAsState()
+        for (k in RATING_KINDS) ToggleRow(RATING_NAMES[k] ?: k, k in shownR, switchColors) { AppState.setRatingShown(k, it) }
+        Text("On posters", modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (k in listOf("none") + RATING_KINDS) FilterChip(selected = posterR == k, onClick = { AppState.setPosterRating(k) },
+                label = { Text(if (k == "none") "Nothing" else RATING_NAMES[k] ?: k) })
+        }
+
         SettingsHeader("Player")
         ToggleRow("Pause when the screen is tapped", tap, switchColors) { AppState.setTapToPause(it) }
         Text("When this is off, tapping the video just shows or hides the controls.", fontSize = 12.sp, color = Muted)

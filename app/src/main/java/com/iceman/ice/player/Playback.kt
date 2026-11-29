@@ -445,6 +445,10 @@ object Playback {
         }
         if (report && wasActive && it0 != null) {
             val c = AppState.client
+            if (dur > 0) {
+                val f = pos.toFloat() / dur
+                AppState.stoppedWatching(it0.key, if (f > 0.9f || f < 0.01f) -1f else f)
+            }
             scope.launch {
                 c.reportTimeline(it0, "stopped", pos, dur)
                 if (dur > 0 && pos.toDouble() / dur > 0.9) c.markWatched(it0.key)

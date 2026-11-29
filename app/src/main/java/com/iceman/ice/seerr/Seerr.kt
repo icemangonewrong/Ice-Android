@@ -342,6 +342,9 @@ class Seerr(url: String, private val plexToken: String) {
             if (d.has("numberOfSeasons")) d.optInt("numberOfSeasons") else null)
     }
 
+    /** Raw JSON of any Seerr API path (ratings). */
+    suspend fun json(path: String): JSONObject = withContext(Dispatchers.IO) { obj(path) }
+
     /** Rotten Tomatoes (and IMDb for movies) as Seerr reports them. */
     suspend fun scores(kind: String, id: Int): Pair<Double?, Int?> = withContext(Dispatchers.IO) {
         try {

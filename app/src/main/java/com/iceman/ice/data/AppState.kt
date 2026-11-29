@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
 
@@ -37,6 +38,15 @@ object AppState {
     private val _audioDelays = MutableStateFlow<Map<String, Int>>(emptyMap())
     val audioDelays: StateFlow<Map<String, Int>> = _audioDelays
 
+    /** Ratings on title pages (rt, pop, imdb, tmdb) and the one on posters ("none" = no badge). */
+    private val _ratingsShown = MutableStateFlow(setOf("rt", "pop", "imdb", "tmdb"))
+    val ratingsShown: StateFlow<Set<String>> = _ratingsShown
+    private val _posterRating = MutableStateFlow("imdb")
+    val posterRating: StateFlow<String> = _posterRating
+    /** Spot just played, by item key (0-1; -1 = finished), shown until Plex's Continue Watching has caught up. */
+    private val _progressNow = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val progressNow: StateFlow<Map<String, Float>> = _progressNow
+
     /** Bumped when something changed on the server (watched state, progress) so screens reload. */
     private val _dataVersion = MutableStateFlow(0)
     val dataVersion: StateFlow<Int> = _dataVersion
@@ -64,6 +74,8 @@ object AppState {
         _bufferMinutes.value = prefs.getInt("bufferMinutes", 2).let { if (it in BUFFER_CHOICES) it else 2 }
         _tapToPause.value = prefs.getBoolean("tapToPause", false)
         _zoomMode.value = prefs.getString("zoomMode", "steps") ?: "steps"
+        _ratingsShown.value = prefs.getStringSet("ratingsShown", null)?.toSet() ?: setOf("rt", "pop", "imdb", "tmdb")
+        _posterRating.value = prefs.getString("posterRating", "imdb") ?: "imdb"
         _audioDelays.value = try {
             val o = JSONObject(prefs.getString("audioDelays", "{}")!!)
             o.keys().asSequence().associateWith { o.getInt(it) }
@@ -115,6 +127,26 @@ object AppState {
     }
 
     fun changed() { _dataVersion.value += 1 }
+
+    fun setRatingShown(kind: String, on: Boolean) {
+        val s = _ratingsShown.value.toMutableSet()
+        if (on) s.add(kind) else s.remove(kind)
+        _ratingsShown.value = s
+        prefs.edit().putStringSet("ratingsShown", s).apply()
+    }
+
+    fun setPosterRating(kind: String) { _posterRating.value = kind; prefs.edit().putString("posterRating", kind).apply() }
+
+    /** After watching: move the bar now, then refresh again a few seconds later (Plex can take a moment). */
+    fun stoppedWatching(key: String, fraction: Float) {
+        _progressNow.value = _progressNow.value + (key to fraction)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            kotlinx.coroutines.delay(4000)
+            changed()
+            kotlinx.coroutines.delay(3000)
+            if (_progressNow.value[key] == fraction) _progressNow.value = _progressNow.value - key
+        }
+    }
 
     suspend fun loadSections(): List<Section> {
         if (sections.isEmpty()) sections = client.sections()

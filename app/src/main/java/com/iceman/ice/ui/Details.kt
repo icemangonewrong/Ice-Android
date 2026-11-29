@@ -97,8 +97,7 @@ private fun Header(item: Item, eyebrow: String?, title: String, meta: String,
             Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(meta, color = Muted, fontSize = 13.sp,
                 modifier = if (metaOpens != null) Modifier.clickable { nav.open(metaOpens) } else Modifier)
-            val ver by com.iceman.ice.data.Imdb.version.collectAsState()
-            key(ver) { item.imdbRating }?.let { Box(Modifier.padding(top = 5.dp)) { ImdbBadge(it, 12) } }
+            RatingRow(RatingSource.of(item), 12, Modifier.padding(top = 5.dp))
         }
     }
 }
@@ -239,7 +238,7 @@ private fun ShowPage(item: Item, seasons: List<Item>?) {
                     Text(s.title, fontWeight = FontWeight.SemiBold)
                     Text("${s.leafCount ?: 0} episodes", color = Muted, fontSize = 13.sp)
                     // Seasons have no score of their own: show the show's.
-                    item.imdbRating?.let { Box(Modifier.padding(top = 3.dp)) { ImdbBadge(it, 10) } }
+                    PosterRating(RatingSource.of(item), 10, Modifier.padding(top = 3.dp))
                 }
                 if (s.isWatched) Icon(Icons.Filled.CheckCircle, null, tint = LocalAccent.current)
             }
