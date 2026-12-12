@@ -344,19 +344,35 @@ class PlexClient(val clientId: String) {
             ?.filter { it.isVideo } ?: emptyList()
     }
 
+    /** On Deck (in-progress videos and the next episode of shows you're watching, newest first) plus anything
+     *  extra the server's Continue Watching hub has. The hub on its own leaves out a next episode that hasn't
+     *  been started (e.g. S2E9 after finishing S2E8). One entry per show. */
     suspend fun continueWatching(): List<Item> = withContext(Dispatchers.IO) {
-        try {
-            val list = hubs(get("/hubs/home/continueWatching")).flatMap { h -> h.objs("Metadata").map { Item(it) } }
-            if (list.isNotEmpty()) return@withContext list
-        } catch (_: Exception) {}
-        try {
-            val hs = hubs(get("/hubs", mapOf("count" to "30")))
-            val h = hs.firstOrNull { (it.str("hubIdentifier") ?: "").contains("continue") }
-                ?: hs.firstOrNull { (it.str("hubIdentifier") ?: "").contains("ondeck") }
-            val list = h?.objs("Metadata")?.map { Item(it) } ?: emptyList()
-            if (list.isNotEmpty()) return@withContext list
-        } catch (_: Exception) {}
-        items(get("/library/onDeck"))
+        var hub: List<Item> = try {
+            hubs(get("/hubs/home/continueWatching")).flatMap { h -> h.objs("Metadata").map { Item(it) } }
+        } catch (_: Exception) { emptyList() }
+        if (hub.isEmpty()) {
+            hub = try {
+                val hs = hubs(get("/hubs", mapOf("count" to "30")))
+                val h = hs.firstOrNull { (it.str("hubIdentifier") ?: "").contains("continue") }
+                    ?: hs.firstOrNull { (it.str("hubIdentifier") ?: "").contains("ondeck") }
+                h?.objs("Metadata")?.map { Item(it) } ?: emptyList()
+            } catch (_: Exception) { emptyList() }
+        }
+        val deck: List<Item> = try { items(get("/library/onDeck")) } catch (e: Exception) {
+            if (hub.isEmpty()) throw e
+            emptyList()
+        }
+        val seen = HashSet<String>()
+        val shows = HashSet<String>()
+        val out = ArrayList<Item>()
+        for (it in deck + hub) {
+            if (!seen.add(it.key)) continue
+            val show = if (it.type == "episode") it.grandparentKey else null
+            if (show != null && !shows.add(show)) continue
+            out.add(it)
+        }
+        out
     }
 
     suspend fun recentlyAdded(section: String, count: Int = 30): List<Item> = withContext(Dispatchers.IO) {
