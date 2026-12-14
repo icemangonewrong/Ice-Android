@@ -487,6 +487,9 @@ fun SettingsScreen() {
         SettingsHeader("Requests (Seerr)", "Search shows everything, not just your library, and lets you request what's missing through Seerr. Ice signs in with your Plex account. Over WireGuard the address is usually ${com.iceman.ice.seerr.Seerr.DEFAULT_URL}.")
         SeerrSettings()
 
+        SettingsHeader("Replace copies (Radarr / Sonarr)")
+        ReplaceSettings()
+
         SettingsHeader("About")
         val ctx = LocalContext.current
         val build = remember {

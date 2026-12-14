@@ -105,6 +105,14 @@ object Playback {
     val bufferedSec = MutableStateFlow(0.0)
     val offline = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
+    /** A fix Ice can offer on the error screen: remove a dead version from Plex, or replace the copy. */
+    sealed class Fix {
+        data class RemoveDeadCopy(val item: Item, val mediaIds: List<Long>, val fromStart: Boolean) : Fix()
+        data class Replace(val item: Item) : Fix()
+    }
+    val errorFix = MutableStateFlow<Fix?>(null)
+    /** The server refuses the file (503, 404…) while it should be playing: shown instead of "No signal". */
+    val serverRefusal = MutableStateFlow(0)
     val nextItem = MutableStateFlow<Item?>(null)
     val skipMarker = MutableStateFlow<Marker?>(null)
     val upNextSeconds = MutableStateFlow<Int?>(null)
@@ -233,6 +241,7 @@ object Playback {
 
     fun play(target: Item, fromStart: Boolean = false) {
         error.value = null
+        errorFix.value = null
         // In the car the video goes to the car screen; the phone just shows the mini player.
         if (!carConnected.value) showFull.value = true
         scope.launch {
@@ -241,7 +250,23 @@ object Playback {
             try {
                 if (t.type == "show") t = c.nextEpisode(t.key) ?: run { error.value = "No episodes found."; return@launch }
                 // Always the latest details: the list this came from may be minutes old, and its resume point with it.
-                t = try { c.metadata(t.key) } catch (_: Exception) { null } ?: t
+                // With Plex's file check, so a version whose file is gone is never the one tried.
+                val fresh = try { c.metadata(t.key, checkFiles = true) } catch (_: Exception) { null }
+                if (fresh != null) {
+                    t = fresh
+                    // The version Plex will really send (it refuses the others with 503).
+                    val problem = c.versionProblem(t, c.chooseVersion(t))
+                    if (problem != null) {
+                        stopInternal(report = true, refresh = false)
+                        errorFix.value = when (problem.kind) {
+                            "dead" -> Fix.RemoveDeadCopy(t, problem.deadIds, fromStart)
+                            "missing" -> null      // also what a storage outage looks like: never offer Replace
+                            else -> Fix.Replace(t)
+                        }
+                        error.value = problem.message
+                        return@launch
+                    }
+                }
             } catch (e: Exception) {
                 error.value = e.message ?: "Couldn't reach the Plex server."
                 return@launch
@@ -408,7 +433,44 @@ object Playback {
 
     /** Stops playback and saves the position to Plex. */
     fun stop() {
+        errorFix.value = null
         scope.launch { stopInternal(report = true, refresh = true) }
+    }
+
+    /** The video never started: ask Plex for it again (1 KB) to say why, instead of a guess. */
+    private fun explainFailure() {
+        val it0 = item.value ?: run { error.value = "This video couldn't be played."; return }
+        val pk = it0.partKey ?: run { error.value = "This video couldn't be played."; return }
+        error.value = "This video couldn't be played. Checking why…"
+        scope.launch {
+            val code = try { withContext(Dispatchers.IO) { AppState.client.probePart(pk) } } catch (e: Exception) {
+                android.util.Log.i("Ice", "Never started: can't reach the server ($e)")
+                error.value = "Can't reach your Plex server.\nCheck the connection (WireGuard) and try again."
+                return@launch
+            }
+            android.util.Log.i("Ice", "Never started: Plex answers $code for the file")
+            when (code) {
+                200, 206 -> { error.value = "Your server is reachable but isn't sending this video.\nThe file may be damaged."; errorFix.value = Fix.Replace(it0) }
+                404 -> error.value = "This video's file is missing on the server.\n(If every video says this, the server's storage is down.)"
+                503 -> { error.value = "Plex refused to send this video (503)."; errorFix.value = Fix.Replace(it0) }
+                else -> { error.value = "Plex answered $code for this video instead of sending it."; errorFix.value = Fix.Replace(it0) }
+            }
+        }
+    }
+
+    /** Error screen: remove the version whose file is gone from Plex, then play again. */
+    fun removeDeadCopy() {
+        val f = errorFix.value as? Fix.RemoveDeadCopy ?: return
+        errorFix.value = null
+        error.value = null
+        scope.launch {
+            try {
+                for (id in f.mediaIds) AppState.client.deleteVersion(f.item.key, id)
+                play(f.item, f.fromStart)
+            } catch (e: Exception) {
+                error.value = "Couldn't remove it from Plex: ${e.message}"
+            }
+        }
     }
 
     private suspend fun stopInternal(report: Boolean, refresh: Boolean) {
@@ -690,7 +752,7 @@ object Playback {
                 else finished()
             }
             MediaPlayer.Event.EncounteredError -> {
-                if (!hasPlayed) error.value = "This video couldn't be played.\nCheck your connection to the Plex server."
+                if (!hasPlayed) explainFailure()
                 else scope.launch { delay(2000); reopen("player error") }
             }
             MediaPlayer.Event.LengthChanged -> if (e.lengthChanged > 0) durationMs.value = e.lengthChanged
@@ -717,6 +779,7 @@ object Playback {
         cache?.snapshot()?.let { s ->
             bufferedSec.value = s.bufferedBytes / s.bytesPerSecond
             offline.value = s.offline
+            serverRefusal.value = s.refused
         }
         // Stuck while it should be playing: reopen at the same spot (quickly when the video is already loaded).
         if (wantsPlay && hasPlayed && !finishing && !switching.value) {

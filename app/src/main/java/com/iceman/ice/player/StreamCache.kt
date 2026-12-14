@@ -32,7 +32,9 @@ class StreamCache(
     preloadSec: Double? = null,
     preloadAt: Double = 0.0,
 ) {
-    data class Snapshot(val bufferedBytes: Long, val offline: Boolean, val bytesPerSecond: Double)
+    /** refused: the server's answer when it refuses the file (503, 404…); 0 while it sends data. */
+    data class Snapshot(val bufferedBytes: Long, val offline: Boolean, val bytesPerSecond: Double, val refused: Int = 0)
+    private class Refused(val code: Int) : IOException("HTTP $code")
 
     val bytesPerSecond: Double = maxOf(size / maxOf(durationSec, 1.0), 50_000.0)
     private val chunkSize = 4L * 1024 * 1024
@@ -60,6 +62,8 @@ class StreamCache(
     @Volatile private var readPos = 0L            // where the player is reading
     @Volatile private var stopped = false
     @Volatile private var offline = false
+    @Volatile private var refusedCode = 0
+    private var refusedCount = 0
     private var server: ServerSocket? = null
     private var downloadConn: HttpURLConnection? = null
     private var downloadStart = 0L
@@ -136,7 +140,7 @@ class StreamCache(
         thread(isDaemon = true) { dir.deleteRecursively() }
     }
 
-    fun snapshot(): Snapshot = synchronized(lock) { Snapshot(available(readPos), offline, bytesPerSecond) }
+    fun snapshot(): Snapshot = synchronized(lock) { Snapshot(available(readPos), offline, bytesPerSecond, refusedCode) }
 
     // -- cache bookkeeping (call with lock held) -------------------------------
 
@@ -240,7 +244,7 @@ class StreamCache(
                 conn.setRequestProperty("Range", "bytes=$start-")
                 synchronized(lock) { downloadConn = conn; downloadStart = start; downloadPos = start }
                 val code = conn.responseCode
-                if (!(code == 206 || (code == 200 && start == 0L))) throw IOException("HTTP $code")
+                if (!(code == 206 || (code == 200 && start == 0L))) throw Refused(code)
                 val input: InputStream = conn.inputStream
                 while (!stopped) {
                     val n = input.read(buf)
@@ -249,6 +253,10 @@ class StreamCache(
                         store(buf, n, downloadPos)
                         downloadPos += n
                         offline = false
+                        if (refusedCode != 0) {
+                            android.util.Log.i("Ice", "proxy: server is sending the video again (after $refusedCount refusals)")
+                            refusedCode = 0; refusedCount = 0
+                        }
                         (lock as Object).notifyAll()
                     }
                     if (pre) {
@@ -260,6 +268,16 @@ class StreamCache(
                     val rp = readPos
                     if (rp < downloadStart || rp > downloadPos + chunkSize * 2) break
                     if (downloadPos - rp > aheadLimit) break
+                }
+            } catch (e: Refused) {
+                // The server answers but refuses the file (503: Plex prefers another version; 404: file gone). Not a
+                // signal problem: say so (logged when it changes, then every 20th time) and ask again shortly.
+                if (!stopped) {
+                    refusedCount++
+                    if (e.code != refusedCode || refusedCount % 20 == 0)
+                        android.util.Log.i("Ice", "proxy: server answered ${e.code} instead of the video ($refusedCount× so far)")
+                    refusedCode = e.code
+                    sleepQuietly(3000)
                 }
             } catch (_: Exception) {
                 if (!stopped) {

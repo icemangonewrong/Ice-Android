@@ -145,7 +145,19 @@ class Item(val j: JSONObject) {
     /** Checkmark only on fully watched items. */
     val showCheck get() = isWatched && progress == null
 
-    private val media get() = j.objs("Media").firstOrNull()
+    /** The version Ice plays: picked by PlexClient.chooseVersion (the one Plex will really send); the first until then. */
+    private val media get() = j.objs("Media").let { m -> m.getOrNull(j.optInt("_mi", 0)) ?: m.firstOrNull() }
+    /** Every version: (Plex media id, file name, part key, file still there? null = not checked). */
+    val versions: List<Version> get() = j.objs("Media").map { m ->
+        val p = m.objs("Part").firstOrNull()
+        Version(m.long("id") ?: 0, (p?.str("file") ?: "").replace('\\', '/').substringAfterLast('/'),
+                p?.str("key") ?: "", if (p != null && p.has("exists")) p.optBoolean("exists", true) else null)
+    }
+    val fileName: String get() = (part?.str("file") ?: "").replace('\\', '/').substringAfterLast('/')
+    val tvdbId: Int? get() = j.objs("Guid").mapNotNull { it.str("id") }.firstOrNull { it.startsWith("tvdb://") }
+        ?.removePrefix("tvdb://")?.toIntOrNull()
+    val showKey: String? get() = j.str("grandparentRatingKey")
+    fun choose(i: Int) { j.put("_mi", i) }
     private val part get() = media?.objs("Part")?.firstOrNull()
     val partKey: String? get() = part?.str("key")
     val fileSize: Long get() = part?.long("size") ?: 0
@@ -198,6 +210,15 @@ class Item(val j: JSONObject) {
         fun stub(key: String, type: String) = Item(JSONObject().put("ratingKey", key).put("type", type))
     }
 }
+
+data class Version(val mediaId: Long, val file: String, val partKey: String, val exists: Boolean?)
+
+data class VersionCheck(val ok: Boolean, val codes: Map<Int, String>, val dead: List<Int>, val refused: List<Int>,
+                        val unreachable: Boolean)
+
+/** Plex won't send any version: kind dead (it prefers a version whose file is gone and refuses the good one),
+ *  missing (every file gone), refused, other. */
+data class VersionProblem(val kind: String, val message: String, val deadIds: List<Long>)
 
 data class Server(
     val name: String,
@@ -256,7 +277,7 @@ class PlexClient(val clientId: String) {
             c.connectTimeout = timeoutMs
             c.readTimeout = timeoutMs
             for ((k, v) in headers(tok)) c.setRequestProperty(k, v)
-            if (method == "POST") { c.doOutput = true; c.outputStream.close() }
+            if (method == "POST" || method == "PUT") { c.doOutput = true; c.outputStream.close() }
             val code = c.responseCode
             if (code !in 200..299) throw PlexException("Plex returned an error ($code).")
             return c.inputStream.bufferedReader().use { it.readText() }
@@ -399,7 +420,80 @@ class PlexClient(val clientId: String) {
 
     suspend fun allEpisodes(showKey: String): List<Item> = withContext(Dispatchers.IO) { items(get("/library/metadata/$showKey/allLeaves")) }
 
-    suspend fun metadata(key: String): Item? = withContext(Dispatchers.IO) { items(get("/library/metadata/$key")).firstOrNull() }
+    /** checkFiles: Plex also says, per version, whether its file is still there (exists=false when not). */
+    suspend fun metadata(key: String, checkFiles: Boolean = false): Item? = withContext(Dispatchers.IO) {
+        items(get("/library/metadata/$key", if (checkFiles) mapOf("checkFiles" to "1") else emptyMap())).firstOrNull()
+    }
+
+    // -- which version to play --------------------------------------------------
+
+    /** Asks Plex for the first 1 KB of a file, as the player would. 206/200 = Plex sends it; 503 = refused (it would
+     *  play another version); 404 = file gone. Throws IOException if the server can't be reached. */
+    fun probePart(partKey: String): Int {
+        val s = server ?: throw IOException("No Plex server selected.")
+        val c = URL(s.baseURL + partKey).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 5000
+            c.readTimeout = 10000
+            for ((k, v) in headers(s.accessToken)) c.setRequestProperty(k, v)
+            c.setRequestProperty("Range", "bytes=0-1023")
+            return c.responseCode
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Picks the version Plex will actually send: versions whose file is gone are skipped, the rest are tried with a
+     *  1 KB request, and the first one Plex sends is chosen (item then plays that one). */
+    suspend fun chooseVersion(item: Item): VersionCheck = withContext(Dispatchers.IO) {
+        val vs = item.versions
+        val codes = mutableMapOf<Int, String>()
+        val dead = mutableListOf<Int>(); val refused = mutableListOf<Int>(); val alive = mutableListOf<Int>()
+        var ok = false; var unreachable = false
+        vs.forEachIndexed { i, v -> if (v.exists == false) { dead += i; codes[i] = "missing" } else alive += i }
+        for (i in alive) {
+            val code = try { probePart(vs[i].partKey) } catch (e: Exception) { codes[i] = e.javaClass.simpleName; unreachable = true; break }
+            codes[i] = code.toString()
+            if (code == 200 || code == 206) { item.choose(i); ok = true; break }
+            if (code == 503) refused += i
+        }
+        if (!ok && !unreachable && alive.isNotEmpty()) item.choose(alive.first())
+        android.util.Log.i("Ice", "Versions of ${item.displayTitle}: " +
+            vs.indices.joinToString("; ") { "$it: ${vs[it].file} -> ${codes[it] ?: "not tried"}" })
+        VersionCheck(ok, codes, dead, refused, unreachable)
+    }
+
+    fun versionProblem(item: Item, c: VersionCheck): VersionProblem? {
+        val vs = item.versions
+        if (c.ok || c.unreachable || vs.isEmpty()) return null
+        val alive = vs.indices.filter { it !in c.dead }
+        if (c.dead.isNotEmpty() && c.refused.isNotEmpty()) {
+            return VersionProblem("dead", "Plex is holding on to a copy of this video whose file was deleted " +
+                "(${c.dead.joinToString(", ") { vs[it].file }}), so it won't send the good copy. " +
+                "Remove the deleted copy from Plex to play it.", c.dead.map { vs[it].mediaId })
+        }
+        if (alive.isEmpty() || alive.all { c.codes[it] == "404" }) {
+            return VersionProblem("missing", "This video's file is missing on the server.\n" +
+                "(If every video says this, the server's storage is down.)", emptyList())
+        }
+        if (c.refused.isNotEmpty()) return VersionProblem("refused", "Plex refused to send this video (503).", emptyList())
+        val code = alive.firstNotNullOfOrNull { c.codes[it] } ?: "?"
+        return VersionProblem("other", "Plex answered $code for this video instead of sending it.", emptyList())
+    }
+
+    /** Removes one version from Plex (Plex's own "Delete" for a version). Only for a version whose file is already
+     *  gone, so nothing on disk is touched. */
+    suspend fun deleteVersion(itemKey: String, mediaId: Long) = withContext(Dispatchers.IO) {
+        val s = server ?: throw PlexException("No Plex server selected.")
+        http(s.baseURL + "/library/metadata/$itemKey/media/$mediaId", "DELETE", s.accessToken)
+        Unit
+    }
+
+    suspend fun refreshItem(key: String) = withContext(Dispatchers.IO) {
+        val s = server ?: return@withContext
+        try { http(s.baseURL + "/library/metadata/$key/refresh", "PUT", s.accessToken) } catch (_: Exception) {}
+        Unit
+    }
 
     /** Full details including intro/credits markers. */
     suspend fun details(key: String): Item? = withContext(Dispatchers.IO) {

@@ -151,6 +151,7 @@ private fun PlayablePage(item: Item) {
                         contentPadding = PaddingValues(horizontal = 12.dp)) { Text("From start", maxLines = 1) }
                     WatchedButton(item)
                 }
+                Row(Modifier.padding(top = 8.dp)) { ReplaceButton(item) }
                 item.progress?.let { p ->
                     Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         ProgressLine(p, Modifier.width(160.dp), 6.dp)

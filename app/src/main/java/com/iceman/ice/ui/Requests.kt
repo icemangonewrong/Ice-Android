@@ -87,3 +87,36 @@ fun SeerrSettings() {
         Text(result, fontSize = 12.sp, color = Muted)
     }
 }
+
+/** Settings: Radarr / Sonarr for "Replace copy…" (normally taken from Seerr; these only override). */
+@Composable
+fun ReplaceSettings() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { ctx.getSharedPreferences("ice", android.content.Context.MODE_PRIVATE) }
+    var result by remember { mutableStateOf("") }
+    Text("\"Replace copy…\" on a movie or episode deletes a bad file, blocklists it and gets another. Ice gets the " +
+        "Radarr and Sonarr addresses and keys from Seerr; fill these in only if that doesn't work.", color = Muted, fontSize = 12.sp)
+    for ((k, label) in listOf("radarrUrl" to "Radarr address (from Seerr)", "radarrKey" to "Radarr API key (from Seerr)",
+                              "sonarrUrl" to "Sonarr address (from Seerr)", "sonarrKey" to "Sonarr API key (from Seerr)")) {
+        var v by remember { mutableStateOf(prefs.getString(k, "") ?: "") }
+        OutlinedTextField(v, { v = it; prefs.edit().putString(k, it.trim()).apply(); com.iceman.ice.data.Arr.forget() },
+            singleLine = true, label = { Text(label) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            visualTransformation = if (k.endsWith("Key")) androidx.compose.ui.text.input.PasswordVisualTransformation()
+                                   else androidx.compose.ui.text.input.VisualTransformation.None)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+        OutlinedButton(onClick = {
+            com.iceman.ice.data.Arr.forget()
+            result = "Checking…"
+            val sr = Seerr.get(ctx, AppState.client.token)
+            scope.launch {
+                val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.iceman.ice.data.Arr.servers(ctx, sr) }
+                result = if (found.isEmpty()) "None found. Check Seerr, or fill these in."
+                         else found.joinToString(", ") { "${it.name} at ${it.base}" }
+            }
+        }) { Text("Test") }
+        Spacer(Modifier.width(12.dp))
+        Text(result, fontSize = 12.sp, color = Muted)
+    }
+}

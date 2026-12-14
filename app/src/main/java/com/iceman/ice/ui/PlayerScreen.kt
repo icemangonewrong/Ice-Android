@@ -149,7 +149,13 @@ fun PlayerScreen() {
         if ((buffering || switching || !active) && error == null) Box(Modifier.align(Alignment.Center)) { Spinner(56.dp) }
 
         Column(Modifier.align(Alignment.TopCenter).padding(top = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (offline) Pill(if (buffering) "No signal — will pick up where it left off"
+            val refusal by Playback.serverRefusal.collectAsState()
+            if (buffering && refusal != 0 && !offline) Pill(when (refusal) {
+                503 -> "Plex is refusing this file (503) — trying again"
+                404 -> "The file is missing on the server (404) — trying again"
+                else -> "The server answered $refusal — trying again"
+            })
+            else if (offline) Pill(if (buffering) "No signal — will pick up where it left off"
                               else "No signal · playing from ${timeString((buffered * 1000).toLong())} saved")
             toast?.let { Spacer(Modifier.height(6.dp)); Pill(it) }
         }
@@ -267,8 +273,21 @@ fun PlayerScreen() {
                 .background(Color.Black.copy(alpha = 0.8f)).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(msg, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = { Playback.stop() }, colors = ButtonDefaults.buttonColors(containerColor = LocalAccent.current,
-                    contentColor = Color.Black)) { Text("Close") }
+                val fix by Playback.errorFix.collectAsState()
+                var replacing by remember { mutableStateOf<com.iceman.ice.data.Item?>(null) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    when (val f = fix) {
+                        is Playback.Fix.RemoveDeadCopy -> Button(onClick = { Playback.removeDeadCopy() },
+                            colors = ButtonDefaults.buttonColors(containerColor = LocalAccent.current, contentColor = Color.Black)) {
+                            Text("Remove the deleted copy")
+                        }
+                        is Playback.Fix.Replace -> OutlinedButton(onClick = { replacing = f.item }) { Text("Replace this copy…", color = Color.White) }
+                        null -> {}
+                    }
+                    Button(onClick = { Playback.stop() }, colors = ButtonDefaults.buttonColors(containerColor = LocalAccent.current,
+                        contentColor = Color.Black)) { Text("Close") }
+                }
+                replacing?.let { ReplaceDialog(it) { replacing = null } }
             }
         }
     }

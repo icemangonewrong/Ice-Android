@@ -244,6 +244,9 @@ class Seerr(url: String, private val plexToken: String) {
             if (d.has("totalResults")) d.optInt("totalResults") else null)
     }
 
+    /** Radarr / Sonarr servers as Seerr has them (needs a Seerr admin, which the owner is). */
+    fun arrSettings(kind: String): JSONArray = arr("/settings/$kind")
+
     suspend fun test(): String = withContext(Dispatchers.IO) {
         cookie = null
         login()
