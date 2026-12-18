@@ -35,6 +35,7 @@ class StreamCache(
     /** refused: the server's answer when it refuses the file (503, 404…); 0 while it sends data. */
     data class Snapshot(val bufferedBytes: Long, val offline: Boolean, val bytesPerSecond: Double, val refused: Int = 0)
     private class Refused(val code: Int) : IOException("HTTP $code")
+    private class WrongPart(val what: String) : IOException("wrong part: $what")
 
     val bytesPerSecond: Double = maxOf(size / maxOf(durationSec, 1.0), 50_000.0)
     private val chunkSize = 4L * 1024 * 1024
@@ -245,6 +246,20 @@ class StreamCache(
                 synchronized(lock) { downloadConn = conn; downloadStart = start; downloadPos = start }
                 val code = conn.responseCode
                 if (!(code == 206 || (code == 200 && start == 0L))) throw Refused(code)
+                // The data is written where we asked it to start, so the answer must really start there and be this
+                // file (same total size); otherwise wrong bytes would end up in the cache (frozen picture, broken
+                // playback after a seek or reconnect). Same check as the iPhone app.
+                if (code == 206) {
+                    val cr = conn.getHeaderField("Content-Range")
+                    val m = cr?.let { Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""").find(it) }
+                    val a = m?.groupValues?.get(1)?.toLongOrNull()
+                    val b = m?.groupValues?.get(2)?.toLongOrNull()
+                    val total = m?.groupValues?.get(3)?.toLongOrNull()
+                    if (a != start || b == null || b < a || (size > 0 && (total != size || b >= size)))
+                        throw WrongPart(cr ?: "no Content-Range")
+                } else if (size > 0 && conn.contentLengthLong != size) {
+                    throw WrongPart("whole file of ${conn.contentLengthLong} bytes, expected $size")
+                }
                 val input: InputStream = conn.inputStream
                 while (!stopped) {
                     val n = input.read(buf)
@@ -268,6 +283,13 @@ class StreamCache(
                     val rp = readPos
                     if (rp < downloadStart || rp > downloadPos + chunkSize * 2) break
                     if (downloadPos - rp > aheadLimit) break
+                }
+            } catch (e: WrongPart) {
+                // Not lost signal either: the server answered with other bytes than asked. Nothing was written;
+                // ask again shortly.
+                if (!stopped) {
+                    android.util.Log.i("Ice", "proxy: server sent the wrong part (${e.what}) for byte $start; asking again")
+                    sleepQuietly(3000)
                 }
             } catch (e: Refused) {
                 // The server answers but refuses the file (503: Plex prefers another version; 404: file gone). Not a
